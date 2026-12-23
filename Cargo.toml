@@ -1,0 +1,41 @@
+[package]
+name = "avilex-relay"
+version = "0.1.0"
+edition = "2024"
+description = "A local, VRAM-aware AI search and chat relay built on the avilex concurrent ECS framework"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "avilex_relay"
+path = "src/lib.rs"
+
+[dependencies]
+# Core ECS and concurrency framework
+avilex = "0.1.0"
+
+# Local LLM and multimodal inference
+llama-cpp-2 = { version = "0.1.161", features = ["cuda", "mtmd"] }
+
+# Hardware and Linux system memory telemetry
+nvml-wrapper = "0.13.0"
+sysinfo = "0.40.5"
+
+# Synchronous web research and HTML extraction
+ureq = "3.6.0"
+html2text = "0.17.4"
+urlencoding = "2.1.3"
+
+# Immediate-mode desktop UI & multimodal attachments
+eframe = "0.38.0"
+winit = "0.30.13"
+rfd = "0.18.0"
+arboard = { version = "3.7.0", features = ["wayland-data-control"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+
+# Configuration, session persistence, and error handling
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+uuid = { version = "1.11", features = ["v4", "serde"] }
+anyhow = "1.0"
+thiserror = "2.0"
