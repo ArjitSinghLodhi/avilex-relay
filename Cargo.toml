@@ -23,7 +23,6 @@ sysinfo = "0.40.5"
 # Synchronous web research and HTML extraction
 ureq = "3.6.0"
 html2text = "0.17.4"
-urlencoding = "2.1.3"
 
 # Immediate-mode desktop UI & multimodal attachments
 eframe = "0.38.0"

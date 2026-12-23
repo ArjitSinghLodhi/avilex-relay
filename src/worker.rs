@@ -839,8 +839,14 @@ fn run_generation_pass(
     let needs_rollback = common_prefix < active.cached_tokens.len()
         || (common_prefix == prompt_tokens.len() && common_prefix > 0);
 
+    let rollback_pos = if common_prefix == prompt_tokens.len() && common_prefix > 0 {
+        common_prefix - 1
+    } else {
+        common_prefix
+    };
+
     if needs_rollback {
-        rollback_kv_to(active, 0)?;
+        rollback_kv_to(active, rollback_pos)?;
     }
 
     let eval_start = active.cached_tokens.len();
@@ -1184,10 +1190,27 @@ fn append_verified_urls(mut summary: String, visited_urls: &[String]) -> String 
     summary
 }
 
-fn rollback_kv_to(active: &mut ResidentTextModel, _target_pos: usize) -> Result<(), WorkerError> {
-    active.ctx.clear_kv_cache();
-    active.cached_tokens.clear();
-    Ok(())
+fn rollback_kv_to(active: &mut ResidentTextModel, target_pos: usize) -> Result<(), WorkerError> {
+    if target_pos == 0 {
+        active.ctx.clear_kv_cache();
+        active.cached_tokens.clear();
+        return Ok(());
+    }
+
+    match active
+        .ctx
+        .clear_kv_cache_seq(Some(0), Some(target_pos as u32), None)
+    {
+        Ok(true) => {
+            active.cached_tokens.truncate(target_pos);
+            Ok(())
+        }
+        Ok(false) | Err(_) => {
+            active.ctx.clear_kv_cache();
+            active.cached_tokens.clear();
+            Ok(())
+        }
+    }
 }
 
 fn append_context_to_last_user(history: &mut [ChatMessage], ctx: &str) {
