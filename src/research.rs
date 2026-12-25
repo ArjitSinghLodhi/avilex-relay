@@ -81,8 +81,6 @@ pub(crate) fn execute_search(
     };
 
     let entries = extract_search_results(&html, MAX_SEARCH_RESULTS);
-    let urls: Vec<&str> = entries.iter().map(|e| e.url.as_str()).collect();
-    eprintln!("[research] Extracted URLs for '{query}': {urls:?}");
 
     if entries.is_empty() {
         let preview = html2text::from_read(html.as_bytes(), 100)
@@ -109,29 +107,53 @@ pub(crate) fn execute_search(
     )
 }
 
+pub(crate) struct FetchOutcome {
+    pub(crate) observation_text: String,
+    pub(crate) is_verified_source: bool,
+}
+
 pub(crate) fn fetch_and_clean_url(
     web_agent: &ureq::Agent,
     url: &str,
     max_excerpt_chars: usize,
     max_search_snippets_chars: usize,
-) -> String {
-    let trimmed = url.trim();
-    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
-        return format!("Invalid URL '{trimmed}': only http:// and https:// are supported.");
+) -> FetchOutcome {
+    let trimmed_url = url.trim();
+    if !trimmed_url.starts_with("http://") && !trimmed_url.starts_with("https://") {
+        return FetchOutcome {
+            observation_text: format!(
+                "Invalid URL '{trimmed_url}': only http:// and https:// are supported."
+            ),
+            is_verified_source: false,
+        };
     }
 
-    if let Some(query) = extract_search_engine_query(trimmed) {
-        return execute_search(web_agent, &query, max_search_snippets_chars);
+    if let Some(search_query) = extract_search_engine_query(trimmed_url) {
+        return FetchOutcome {
+            observation_text: execute_search(web_agent, &search_query, max_search_snippets_chars),
+            is_verified_source: false,
+        };
     }
 
-    let html = match fetch_raw_html(web_agent, trimmed) {
+    let raw_html = match fetch_raw_html(web_agent, trimmed_url) {
         Ok(body) => body,
-        Err(err) => return format!("Failed to fetch '{trimmed}': {err}"),
+        Err(fetch_err) => {
+            return FetchOutcome {
+                observation_text: format!("Failed to fetch '{trimmed_url}': {fetch_err}"),
+                is_verified_source: false,
+            };
+        }
     };
 
-    match html2text::from_read(html.as_bytes(), 100) {
-        Ok(text) => truncate_chars(&text, max_excerpt_chars),
-        Err(err) => format!("Failed to parse HTML from '{trimmed}': {err}"),
+    match html2text::from_read(raw_html.as_bytes(), 100) {
+        Ok(cleaned_text) => FetchOutcome {
+            observation_text: truncate_chars(&cleaned_text, max_excerpt_chars),
+            is_verified_source: true,
+        },
+        Err(parse_err) => FetchOutcome {
+            observation_text: format!("Failed to parse HTML from '{trimmed_url}': {parse_err}"),
+            is_verified_source: false,
+        },
     }
 }
 
@@ -306,11 +328,7 @@ fn fetch_ddg_search_html(web_agent: &ureq::Agent, query: &str) -> Result<String,
         .header("Origin", "https://duckduckgo.com")
         .header("Referer", referer)
         .send(form_body.as_bytes())
-        .map_err(|e| {
-            let msg = format!("DuckDuckGo POST error: {e}");
-            eprintln!("[research] {msg}");
-            msg
-        })?;
+        .map_err(|err| format!("DuckDuckGo POST error: {err}"))?;
 
     let status = response.status();
     if status.as_u16() == 202 {
@@ -339,11 +357,7 @@ fn fetch_raw_html(web_agent: &ureq::Agent, url: &str) -> Result<String, String> 
         )
         .header("Accept-Language", "en-US,en;q=0.9")
         .call()
-        .map_err(|e| {
-            let msg = format!("HTTP GET error: {e}");
-            eprintln!("[research] {msg} for '{url}'");
-            msg
-        })?;
+        .map_err(|err| format!("HTTP GET error: {err}"))?;
 
     let content_type = response
         .headers()

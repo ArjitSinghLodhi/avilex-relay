@@ -1109,13 +1109,13 @@ fn run_scratchpad_research(
                             label: lbl.clone(),
                         },
                     );
-                    let res = fetch_and_clean_url(
+                    let fetch_outcome = fetch_and_clean_url(
                         web_agent,
                         &url,
                         max_excerpt_chars,
                         max_search_snippets_chars,
                     );
-                    if !visited_urls.contains(&url) {
+                    if fetch_outcome.is_verified_source && !visited_urls.contains(&url) {
                         visited_urls.push(url.clone());
                     }
                     emit(
@@ -1126,7 +1126,10 @@ fn run_scratchpad_research(
                         },
                     );
                     made_observation = true;
-                    (format!("SOURCE URL: {url}\n{res}"), tag)
+                    (
+                        format!("SOURCE URL: {url}\n{}", fetch_outcome.observation_text),
+                        tag,
+                    )
                 } else {
                     (
                         format!("Already fetched '{url}'. Output your <summary> tag now."),
