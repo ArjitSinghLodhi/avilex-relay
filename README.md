@@ -8,7 +8,7 @@ Built for Linux (X11 & Wayland) with NVIDIA CUDA GPUs, `avilex-relay` combines m
 
 ## Features
 
-- **Zero-Context-Bloat Autonomous Research:** When live facts or verification are needed, the assistant iteratively executes `<search>` (via Brave Search) and `<fetch>` steps inside a **temporary research scratchpad**. Raw HTML snippets and scraped web pages (`ureq` + `html2text`) never enter permanent chat memory—once the model synthesizes `<summary>...</summary>` with verified source URLs, the scratchpad is discarded and the KV cache rolls back, injecting only the compact summary into history so multi-turn chats stay lean.
+- **Zero-Context-Bloat Autonomous Research:** When live facts or verification are needed, the assistant iteratively executes `<search>` (returning up to 10 DuckDuckGo result titles, URLs, and snippets) and single-page `<fetch>` steps over a persistent connection-pooled `ureq::Agent` inside a **temporary research scratchpad**. Raw search results and scraped web pages (`ureq` + `html2text`) never enter permanent chat memory—once the model synthesizes `<summary>...</summary>` with verified source URLs, the scratchpad is discarded and the KV cache rolls back, injecting only the compact summary into history so multi-turn chats stay lean.
 - **Two-Stage Lossless Vision Handoff:** Configuring `[vision_parser]` enables `PNG`, `JPG`, `JPEG`, and `WebP` image perception via `+`, `Ctrl+V` clipboard capture, or pasted image paths/`file://` URIs. Prior turns generate a concise visual brief so the vision parser knows what to inspect, producing a structured **`Complete Visual & Text Inventory`** (verbatim OCR, code, logs, UI state) and **`Prompt-Specific Analysis`** saved permanently as `[Attached Image Analysis]`. The vision projector then unloads/resets while `main_chat` retains full visual context for follow-up questions and web searches.
 - **UTF-8 Text & Code File Attachments:** Attach up to 4 files per turn via the `+` picker. Any valid UTF-8, NUL-free text or source code file works automatically without extension allowlists (while raw text paths pasted into the input box remain normal text).
 - **Live Collapsible Reasoning:** Streams `<think>...</think>` blocks into collapsible Thought cards that auto-expand while active and auto-collapse upon completion.
@@ -61,11 +61,11 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the full threading diagram and ECS 
    # Maximum autonomous search/fetch steps allowed per user turn before synthesizing a summary.
    max_research_steps = 8
 
-   # Maximum characters extracted per fetched web page or search result page.
+   # Maximum characters extracted per fetched web page.
    max_excerpt_chars = 8000
 
    # Maximum characters extracted from the search engine's own snippet list.
-   max_search_snippets_chars = 2000
+   max_search_snippets_chars = 4000
 
    # Maximum characters read per attached text or source code file.
    max_attachment_chars = 16000

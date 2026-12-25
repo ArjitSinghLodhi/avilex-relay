@@ -34,7 +34,7 @@ To satisfy `avilex`'s `!Send` main-thread ECS safety, Linux display server event
    - Spawned off-main-thread via `winit`'s X11 and Wayland `with_any_thread` extensions.
    - Reads ECS resources through scoped parallel accessors and offloads blocking native file dialogs (`rfd`) onto short-lived helper threads so frame rendering never stalls.
 3. **Dedicated GPU & Research Worker Thread (`llama-cpp-2` + `ureq`):**
-   - Retains strict thread affinity for all CUDA contexts, model weights, and multimodal projectors, enabling zero-overhead KV prefix reuse across turns.
+   - Retains strict thread affinity for all CUDA contexts, model weights, and multimodal projectors, enabling zero-overhead KV prefix reuse across turns, while maintaining a persistent connection-pooled `ureq::Agent` for TCP/TLS socket reuse across web research calls.
    - Parks at 0% CPU and 0% GPU compute when idle (`std::thread::park`), unparks immediately upon queued turns, and polls cancellation flags during token generation for low-latency interruption.
 
 ---
@@ -59,8 +59,8 @@ To satisfy `avilex`'s `!Send` main-thread ECS safety, Linux display server event
 
 ### C. Zero-Context-Bloat Research Scratchpad & Reasoning (`Researching` & `Generating`)
 - **Live Collapsible Reasoning:** Tokens inside `<think>...</think>` stream live into collapsible Thought cards that auto-expand while active and auto-collapse upon completion.
-- **Temporary Scratchpad & KV Rollback:** When external verification or live facts are needed, `main_chat` emits `<search>` (Brave Search with top-3 page extraction and rate-limit retry) or `<fetch>` directives sequentially (up to `max_research_steps`). Raw HTML snippets and scraped excerpts (`ureq` + `html2text`, bounded by `max_excerpt_chars` and `max_search_snippets_chars`) are fed as `[Web Observation]` blocks into an isolated temporary scratchpad. Once the model synthesizes `<summary>...</summary>`, the entire scratchpad is discarded and the KV cache is rolled back—injecting *only* the compact synthesized summary into permanent history so multi-turn context windows never bloat with raw web pages.
-- **Deterministic Source Attribution:** Any visited URLs omitted from the model's summary are appended deterministically under `Verified Source URLs:` before the final grounded response streams to the UI.
+- **Search-Then-Fetch Scratchpad & KV Rollback:** When external verification or live facts are needed, `main_chat` emits sequential `<search>` or `<fetch>` directives (up to `max_research_steps`) over a persistent connection-pooled `ureq::Agent`. `<search>` queries DuckDuckGo (`POST` form submission with `/l/?uddg=` redirect unwrapping and retry fallback) to return up to 10 structured titles, URLs, and snippets (bounded by `max_search_snippets_chars`) without auto-downloading pages; `<fetch>` scrapes a single chosen URL (`ureq` + `html2text`, bounded by `max_excerpt_chars`) when full page text is needed. Observations are fed into an isolated temporary scratchpad that is discarded—along with a KV-cache rollback—once `<summary>...</summary>` is emitted, injecting *only* the compact synthesized summary into permanent history.
+- **Deterministic Source Attribution:** Any explicitly `<fetch>`ed URLs omitted from the model's summary are appended deterministically under `Verified Source URLs:` before the final grounded response streams to the UI.
 
 ---
 

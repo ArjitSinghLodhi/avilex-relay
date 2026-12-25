@@ -17,11 +17,11 @@ gpu_index = 0
 # Maximum autonomous search/fetch steps allowed per user turn before synthesizing a summary.
 max_research_steps = 8
 
-# Maximum characters extracted per fetched web page or search result page.
+# Maximum characters extracted per fetched web page.
 max_excerpt_chars = 8000
 
 # Maximum characters extracted from the search engine's own snippet list.
-max_search_snippets_chars = 2000
+max_search_snippets_chars = 4000
 
 # Maximum characters read per attached text or source code file.
 max_attachment_chars = 16000
@@ -101,7 +101,7 @@ fn default_max_excerpt_chars() -> usize {
 }
 
 fn default_max_search_snippets_chars() -> usize {
-    2000
+    4000
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

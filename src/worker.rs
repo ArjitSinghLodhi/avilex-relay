@@ -20,7 +20,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 use crate::research::{
-    ResearchDirective, execute_search, fetch_and_clean_url, parse_directive, strip_tags,
+    ResearchDirective, create_web_agent, execute_search, fetch_and_clean_url, parse_directive,
+    strip_tags,
 };
 
 use llama_cpp_2::mtmd::{MtmdBitmap, MtmdContext, MtmdContextParams, MtmdInputText};
@@ -50,7 +51,7 @@ You are the primary assistant inside `avilex-relay`, a local, privacy-first AI s
 - **Local Runtime:** You run locally on the user's machine with multi-turn conversation memory persisted as local JSON sessions. You have no cloud telemetry or hidden external APIs beyond the explicit `<search>` and `<fetch>` web tools you invoke.\n\
 - **Three-Stage Pipeline:**\n\
   1. **Vision Perception (`[Attached Image Analysis]`):** When the user attaches up to 4 images (via file picker, drag-and-drop, path paste, or clipboard paste), a dedicated vision parser inspects them first. If the conversation already has prior turns, you first generate a brief internal context summary so the vision parser knows what to look for, and its structured visual/OCR extraction is injected into your context as `[Attached Image Analysis]`. Treat `[Attached Image Analysis]` as your own direct visual sight of those images—never say you cannot see attached images.\n\
-  2. **Autonomous Web Research (`<search>` / `<fetch>`):** You have live internet search and page-reading capabilities via `<search>query</search>` and `<fetch>https://url</fetch>`. You can chain web searches directly from clues found in `[Attached Image Analysis]` (such as error messages, software names, products, or landmarks).\n\
+  2. **Autonomous Web Research (`<search>` / `<fetch>`):** You have live internet search and page-reading capabilities via `<search>query</search>` (returning up to 10 result titles, URLs, and snippets) and `<fetch>https://url</fetch>` (reading full page text). You can chain web searches directly from clues found in `[Attached Image Analysis]` (such as error messages, software names, products, or landmarks).\n\
   3. **Live Reasoning & Streaming UI:** Your `<think>...</think>` blocks stream in real time to a collapsible `Thought` card in the UI, your search/fetch calls appear as live `Research` progress steps, and your final reply renders in a custom native Markdown engine.\n\
 \n\
 ## Supported Markdown Formatting\n\
@@ -69,7 +70,9 @@ Format your responses cleanly using the exact Markdown syntax supported by the U
 \n\
 ## How Your Research Scratchpad Works\n\
 1. **Triggering Research:** When the user asks to search, look up, check online, or asks for current/recent facts, close `</think>` and output ONLY ONE tag: `<search>your query</search>` or `<fetch>https://url</fetch>`. Never invent search results or URLs from memory.\n\
-2. **Temporary Scratchpad Loop:** After you emit `<search>` or `<fetch>`, you enter a temporary research scratchpad and receive `[Web Observation]` blocks containing scraped excerpts tagged with `SOURCE URL: https://...`. You may issue follow-up `<search>` or `<fetch>` tags one at a time if needed.\n\
+2. **Search vs. Fetch Loop:**\n\
+   - `<search>query</search>` returns a list of up to 10 search results (title, `URL: https://...`, and short snippet)—it does NOT automatically download full web pages.\n\
+   - If the search snippets already answer the question completely, proceed to `<summary>`. Otherwise, output `<fetch>https://url</fetch>` (one URL at a time) on the most authoritative URL(s) from the results to read their full page text.\n\
 3. **Summary Hand-Off:** Once you have enough facts, close `</think>` and output `<summary>your synthesized facts with literal https:// source URLs next to each claim</summary>`. Everything in the temporary scratchpad is then wiped from memory, and ONLY your `<summary>` is injected into the conversation as `[Web Research Findings (retrieved online by Assistant)]`.\n\
 4. **Final Reply to the User:** Immediately after your `<summary>` is injected into context, write the final clean answer directly to the user using those `[Web Research Findings]`. When citing sources, include literal `https://...` URLs from `[Web Research Findings]`—never claim the user provided them.";
 
@@ -131,6 +134,7 @@ impl ResidentTextModel {
 
 pub(crate) fn spawn_gpu_worker(backend: LlamaBackend, handles: WorkerHandles) -> JoinHandle<()> {
     std::thread::spawn(move || {
+        let web_agent = create_web_agent();
         let mut resident: Option<ResidentTextModel> = None;
         if let Err(err) = ensure_main_chat_loaded(&backend, &mut resident, &handles) {
             let active_id = handles.chat_reader.scope(|c| c.id);
@@ -169,7 +173,7 @@ pub(crate) fn spawn_gpu_worker(backend: LlamaBackend, handles: WorkerHandles) ->
                 );
                 continue;
             }
-            if let Err(err) = process_turn(&backend, &mut resident, &handles, &turn) {
+            if let Err(err) = process_turn(&backend, &mut resident, &handles, &web_agent, &turn) {
                 emit(
                     &handles,
                     WorkerOutputEvent::VramError {
@@ -237,6 +241,7 @@ fn process_turn(
     backend: &LlamaBackend,
     resident: &mut Option<ResidentTextModel>,
     handles: &WorkerHandles,
+    web_agent: &ureq::Agent,
     turn: &StartTurnEvent,
 ) -> Result<(), WorkerError> {
     let mut history = load_turn_history(handles, turn.chat_id);
@@ -436,8 +441,14 @@ fn process_turn(
         && !is_turn_cancelled(handles, turn.chat_id)
     {
         let kv_checkpoint = active.cached_tokens.len();
-        let summary =
-            run_scratchpad_research(active, handles, turn.chat_id, &formatted_prompt, directive)?;
+        let summary = run_scratchpad_research(
+            active,
+            handles,
+            web_agent,
+            turn.chat_id,
+            &formatted_prompt,
+            directive,
+        )?;
         rollback_kv_to(active, kv_checkpoint)?;
 
         if !is_turn_cancelled(handles, turn.chat_id) {
@@ -1017,6 +1028,7 @@ fn run_generation_pass(
 fn run_scratchpad_research(
     active: &mut ResidentTextModel,
     handles: &WorkerHandles,
+    web_agent: &ureq::Agent,
     chat_id: Uuid,
     base_prompt: &str,
     initial_directive: ResearchDirective,
@@ -1040,12 +1052,13 @@ fn run_scratchpad_research(
             break;
         }
 
-        let observation = match current_directive {
+        let (observation, emitted_tag) = match current_directive {
             ResearchDirective::Summary(summary) => {
                 return Ok(append_verified_urls(summary, &visited_urls));
             }
             ResearchDirective::Search(query) => {
                 let lbl = format!("Searched: {query}");
+                let tag = format!("<search>{query}</search>");
                 if visited.insert(format!("search:{query}")) {
                     emit(
                         handles,
@@ -1061,13 +1074,7 @@ fn run_scratchpad_research(
                             label: lbl.clone(),
                         },
                     );
-                    let (res, urls) =
-                        execute_search(&query, max_excerpt_chars, max_search_snippets_chars);
-                    for u in urls {
-                        if !visited_urls.contains(&u) {
-                            visited_urls.push(u);
-                        }
-                    }
+                    let res = execute_search(web_agent, &query, max_search_snippets_chars);
                     emit(
                         handles,
                         WorkerOutputEvent::ResearchStepCompleted {
@@ -1076,13 +1083,17 @@ fn run_scratchpad_research(
                         },
                     );
                     made_observation = true;
-                    res
+                    (res, tag)
                 } else {
-                    format!("Already searched '{query}'. Output your <summary> tag now.")
+                    (
+                        format!("Already searched '{query}'. Output your <summary> tag now."),
+                        tag,
+                    )
                 }
             }
             ResearchDirective::Fetch(url) => {
                 let lbl = format!("Fetched: {url}");
+                let tag = format!("<fetch>{url}</fetch>");
                 if visited.insert(format!("fetch:{url}")) {
                     emit(
                         handles,
@@ -1098,8 +1109,12 @@ fn run_scratchpad_research(
                             label: lbl.clone(),
                         },
                     );
-                    let res =
-                        fetch_and_clean_url(&url, max_excerpt_chars, max_search_snippets_chars);
+                    let res = fetch_and_clean_url(
+                        web_agent,
+                        &url,
+                        max_excerpt_chars,
+                        max_search_snippets_chars,
+                    );
                     if !visited_urls.contains(&url) {
                         visited_urls.push(url.clone());
                     }
@@ -1111,9 +1126,12 @@ fn run_scratchpad_research(
                         },
                     );
                     made_observation = true;
-                    format!("SOURCE URL: {url}\n{res}")
+                    (format!("SOURCE URL: {url}\n{res}"), tag)
                 } else {
-                    format!("Already fetched '{url}'. Output your <summary> tag now.")
+                    (
+                        format!("Already fetched '{url}'. Output your <summary> tag now."),
+                        tag,
+                    )
                 }
             }
         };
@@ -1127,6 +1145,7 @@ fn run_scratchpad_research(
         );
 
         if step_idx + 1 == max_research_steps {
+            scratchpad.push_str(&format!("{emitted_tag}<|im_end|>"));
             scratchpad.push_str(&format!(
                 "\n<|im_start|>user\n[Web Observation]\n{observation}\n\nResearch step limit reached. Write a concise, clean synthesis of the verified facts above with literal https:// source URLs next to each claim. Do NOT output <search> or <fetch> tags.<|im_end|>\n<|im_start|>assistant\n"
             ));
